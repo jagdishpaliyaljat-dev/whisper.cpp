@@ -1,0 +1,111 @@
+name: Build whisper.cpp (Android & Linux)
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish tarballs as a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/build-whisper.yml"
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout whisper.cpp
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake
+
+      - name: Configure and build (Linux x86_64)
+        run: |
+          cmake -B build             -DCMAKE_BUILD_TYPE=Release             -DBUILD_SHARED_LIBS=OFF             -DGGML_NATIVE=OFF             -DWHISPER_BUILD_TESTS=OFF             -DWHISPER_BUILD_SERVER=ON
+          cmake --build build --config Release -j"$(nproc)" --target whisper-cli whisper-server
+          ./build/bin/whisper-cli --help | head -n 10
+
+      - name: Package artifact
+        run: |
+          mkdir -p out/whisper.cpp-linux-x86_64/bin
+          cp build/bin/whisper-cli build/bin/whisper-server out/whisper.cpp-linux-x86_64/bin/
+          tar -C out -czf whisper.cpp-linux-x86_64.tar.gz whisper.cpp-linux-x86_64
+
+      - name: Upload Linux x86_64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisper.cpp-linux-x86_64
+          path: whisper.cpp-linux-x86_64.tar.gz
+
+  build-android-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout whisper.cpp
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build file
+
+      - name: Configure and build (Android arm64-v8a)
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+          cmake -B build -G Ninja             -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake"             -DANDROID_ABI=arm64-v8a             -DANDROID_PLATFORM=android-24             -DCMAKE_BUILD_TYPE=Release             -DBUILD_SHARED_LIBS=OFF             -DWHISPER_BUILD_TESTS=OFF             -DWHISPER_BUILD_SERVER=ON
+          cmake --build build --config Release -j"$(nproc)" --target whisper-cli whisper-server
+          file build/bin/whisper-cli
+          file build/bin/whisper-server
+
+      - name: Package artifact
+        run: |
+          mkdir -p out/whisper.cpp-android-arm64/bin
+          cp build/bin/whisper-cli build/bin/whisper-server out/whisper.cpp-android-arm64/bin/
+          tar -C out -czf whisper.cpp-android-arm64.tar.gz whisper.cpp-android-arm64
+
+      - name: Upload Android arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisper.cpp-android-arm64
+          path: whisper.cpp-android-arm64.tar.gz
+
+  release:
+    needs: [build-linux-x86_64, build-android-arm64]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: whisper.cpp Build (${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('#{0}', github.run_number) }})
+          files: |
+            artifacts/whisper.cpp-linux-x86_64/whisper.cpp-linux-x86_64.tar.gz
+            artifacts/whisper.cpp-android-arm64/whisper.cpp-android-arm64.tar.gz
